@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>泳道圖編輯器</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; font-family: "PingFang TC","Microsoft JhengHei","Heiti TC",sans-serif; background: #f5f5f5; color: #1a1a1a; }
+header { background: #1a237e; color: #fff; padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+header h1 { margin: 0; font-size: 20px; }
+header button { background: #3949ab; color: #fff; border: none; padding: 8px 14px; border-radius: 4px; cursor: pointer; margin-left: 6px; font-size: 13px; }
+header button:hover { background: #5c6bc0; }
+main { display: flex; height: calc(100vh - 62px); }
+.editor { width: 400px; background: #fff; overflow-y: auto; border-right: 2px solid #ccc; padding: 12px; }
+.editor section { margin-bottom: 14px; border: 1px solid #e0e0e0; border-radius: 6px; overflow: hidden; }
+.editor h2 { margin: 0; padding: 10px 12px; background: #eceff1; font-size: 14px; cursor: pointer; user-select: none; }
+.editor h2::before { content: "▼ "; font-size: 10px; }
+.editor h2.collapsed::before { content: "▶ "; }
+.editor .content { padding: 10px; }
+.editor h2.collapsed + .content { display: none; }
+.row-item { display: flex; gap: 4px; margin-bottom: 6px; align-items: center; }
+.row-item input, .row-item select { padding: 4px 6px; border: 1px solid #ccc; border-radius: 3px; font-size: 12px; flex: 1; min-width: 0; font-family: inherit; }
+.row-item input[type=color] { flex: 0 0 32px; padding: 0; height: 26px; cursor: pointer; }
+.row-item input[type=number] { flex: 0 0 55px; }
+.row-item button { background: #ef5350; color: #fff; border: none; border-radius: 3px; padding: 4px 8px; cursor: pointer; font-size: 12px; }
+.add-btn { background: #43a047; color: #fff; border: none; padding: 6px 14px; border-radius: 3px; cursor: pointer; font-size: 12px; margin-top: 4px; width: 100%; }
+.add-btn:hover { background: #66bb6a; }
+.preview { flex: 1; overflow: auto; background: #e0e0e0; padding: 20px; }
+.preview svg { background: #fff; box-shadow: 0 2px 12px rgba(0,0,0,0.15); max-width: none; }
+.step-item { background: #fafafa; padding: 8px; border-radius: 4px; margin-bottom: 6px; border: 1px solid #e8e8e8; }
+.hint { font-size: 11px; color: #666; margin-top: 6px; line-height: 1.5; }
+#title-input { width: 100%; padding: 6px; border: 1px solid #ccc; border-radius: 3px; font-family: inherit; font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🏊 泳道圖編輯器</h1>
+  <div>
+    <button onclick="loadExample()">載入範例</button>
+    <button onclick="exportSVG()">匯出 SVG</button>
+    <button onclick="exportPNG()">匯出 PNG</button>
+    <button onclick="exportHTML()" style="background:#00897b;">📤 匯出 HTML (分享給別人)</button>
+    <button onclick="saveJSON()">儲存 JSON</button>
+    <button onclick="loadJSON()">載入 JSON</button>
+    <button onclick="clearAll()">清除</button>
+  </div>
+</header>
+<main>
+<aside class="editor">
+  <section>
+    <h2 onclick="toggleSec(this)">標題</h2>
+    <div class="content">
+      <input type="text" id="title-input" oninput="state.title=this.value;render()">
+    </div>
+  </section>
+  <section>
+    <h2 onclick="toggleSec(this)">泳道（欄）</h2>
+    <div class="content" id="lanes-panel"></div>
+  </section>
+  <section>
+    <h2 onclick="toggleSec(this)">階段（橫向分區）</h2>
+    <div class="content" id="phases-panel"></div>
+  </section>
+  <section>
+    <h2 onclick="toggleSec(this)">步驟</h2>
+    <div class="content" id="steps-panel"></div>
+  </section>
+  <section>
+    <h2 onclick="toggleSec(this)">箭頭</h2>
+    <div class="content" id="arrows-panel"></div>
+  </section>
+  <div class="hint">
+    💡 泳道 = 負責人/部門；階段 = 流程區段（會在左側顯示色塊）；<br>
+    步驟可選「方塊」「決策菱形」「終端（開始/結束）」；<br>
+    箭頭連接兩個步驟，可加標籤（如「是」「否」）。
+  </div>
+</aside>
+<section class="preview">
+  <div id="svg-container"></div>
+</section>
+</main>
+
+<script>
+const state = {
+  title: '新流程圖',
+  lanes: [{name:'泳道1',fill:'#e3f2fd',stroke:'#1565c0'}],
+  phases: [{name:'階段一',rows:3}],
+  steps: [],
+  arrows: [],
+};
+
+const BW=220, BH=48, PITCH=65, ROW_Y0=130, LANE_W=256;
+
+function toggleSec(h){ h.classList.toggle('collapsed'); }
+function esc(s){ return String(s||'').replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&#39;'}[c])); }
+
+function render(){
+  renderEditor();
+  document.getElementById('svg-container').innerHTML = buildSVG();
+  try { localStorage.setItem('swimlane-state', JSON.stringify(state)); } catch(e){}
+}
+
+function renderEditor(){
+  document.getElementById('title-input').value = state.title;
+
+  const lp = document.getElementById('lanes-panel');
+  lp.innerHTML = '';
+  state.lanes.forEach((l,i)=>{
+    const d = document.createElement('div');
+    d.className = 'row-item';
+    d.innerHTML = `
+      <input type="text" value="${esc(l.name)}" placeholder="泳道名稱">
+      <input type="color" value="${l.fill}" title="背景">
+      <input type="color" value="${l.stroke}" title="邊框">
+      <button title="刪除">×</button>`;
+    const [n,f,s,b] = d.children;
+    n.oninput = ()=>{ state.lanes[i].name=n.value; render(); };
+    f.oninput = ()=>{ state.lanes[i].fill=f.value; render(); };
+    s.oninput = ()=>{ state.lanes[i].stroke=s.value; render(); };
+    b.onclick = ()=>{ state.lanes.splice(i,1); fixStepLanes(i); render(); };
+    lp.appendChild(d);
+  });
+  const al = document.createElement('button');
+  al.className = 'add-btn'; al.textContent = '+ 新增泳道';
+  al.onclick = ()=>{
+    const palette = [
+      ['#e3f2fd','#1565c0'],['#fff8e1','#ef6c00'],['#e8f5e9','#2e7d32'],
+      ['#fce4ec','#ad1457'],['#fff3e0','#e65100'],['#f3e5f5','#6a1b9a'],
+      ['#e0f7fa','#00838f']
+    ];
+    const p = palette[state.lanes.length % palette.length];
+    state.lanes.push({name:'泳道'+(state.lanes.length+1),fill:p[0],stroke:p[1]});
+    render();
+  };
+  lp.appendChild(al);
+
+  const pp = document.getElementById('phases-panel');
+  pp.innerHTML = '';
+  state.phases.forEach((p,i)=>{
+    const d = document.createElement('div');
+    d.className = 'row-item';
+    d.innerHTML = `
+      <input type="text" value="${esc(p.name)}" placeholder="階段名稱">
+      <input type="number" value="${p.rows}" min="1" title="包含幾列">
+      <button>×</button>`;
+    const [n,r,b] = d.children;
+    n.oninput = ()=>{ state.phases[i].name=n.value; render(); };
+    r.oninput = ()=>{ state.phases[i].rows = parseInt(r.value)||1; render(); };
+    b.onclick = ()=>{ state.phases.splice(i,1); render(); };
+    pp.appendChild(d);
+  });
+  const ap2 = document.createElement('button');
+  ap2.className = 'add-btn'; ap2.textContent = '+ 新增階段';
+  ap2.onclick = ()=>{ state.phases.push({name:'新階段',rows:3}); render(); };
+  pp.appendChild(ap2);
+
+  const sp = document.getElementById('steps-panel');
+  sp.innerHTML = '';
+  state.steps.forEach((s,i)=>{
+    const d = document.createElement('div');
+    d.className = 'step-item';
+    const laneOpt = state.lanes.map((l,j)=>`<option value="${j}" ${s.lane===j?'selected':''}>${esc(l.name)}</option>`).join('');
+    d.innerHTML = `
+      <div class="row-item">
+        <span style="font-size:11px;color:#999;">#${i+1}</span>
+        <input type="number" value="${s.row}" min="1" title="第幾列" style="flex:0 0 50px;">
+        <select style="flex:1;">${laneOpt}</select>
+        <select style="flex:0 0 72px;">
+          <option value="box"${s.type==='box'?' selected':''}>方塊</option>
+          <option value="diamond"${s.type==='diamond'?' selected':''}>決策</option>
+          <option value="term"${s.type==='term'?' selected':''}>終端</option>
+        </select>
+        <button>×</button>
+      </div>
+      <div class="row-item">
+        <input type="text" value="${esc(s.text)}" placeholder="主文字">
+      </div>
+      <div class="row-item">
+        <input type="text" value="${esc(s.text2||'')}" placeholder="第二行（選填）">
+      </div>`;
+    const [hdr, l1, l2] = d.children;
+    const [, rowI, laneS, typeS, delB] = hdr.children;
+    rowI.oninput = ()=>{ state.steps[i].row = parseInt(rowI.value)||1; render(); };
+    laneS.oninput = ()=>{ state.steps[i].lane = parseInt(laneS.value); render(); };
+    typeS.oninput = ()=>{ state.steps[i].type = typeS.value; render(); };
+    delB.onclick = ()=>{ state.steps.splice(i,1); fixArrows(i); render(); };
+    l1.children[0].oninput = (e)=>{ state.steps[i].text = e.target.value; render(); };
+    l2.children[0].oninput = (e)=>{ state.steps[i].text2 = e.target.value; render(); };
+    sp.appendChild(d);
+  });
+  const asb = document.createElement('button');
+  asb.className = 'add-btn'; asb.textContent = '+ 新增步驟';
+  asb.onclick = ()=>{
+    const lastRow = state.steps.length ? Math.max(...state.steps.map(s=>s.row)) : 0;
+    state.steps.push({row:lastRow+1,lane:0,type:'box',text:'新步驟',text2:''});
+    render();
+  };
+  sp.appendChild(asb);
+
+  const arP = document.getElementById('arrows-panel');
+  arP.innerHTML = '';
+  state.arrows.forEach((a,i)=>{
+    const d = document.createElement('div');
+    d.className = 'row-item';
+    const stepOpt = state.steps.map((s,j)=>`<option value="${j}">${j+1}. ${esc((s.text||'').substring(0,10))}</option>`).join('');
+    d.innerHTML = `
+      <select style="flex:2;">${stepOpt}</select>
+      <span>→</span>
+      <select style="flex:2;">${stepOpt}</select>
+      <input type="text" value="${esc(a.label||'')}" placeholder="標籤" style="flex:0 0 55px;">
+      <button>×</button>`;
+    const [fS, , tS, lblI, delB] = d.children;
+    fS.value = a.from; tS.value = a.to;
+    fS.oninput = ()=>{ state.arrows[i].from = parseInt(fS.value); render(); };
+    tS.oninput = ()=>{ state.arrows[i].to = parseInt(tS.value); render(); };
+    lblI.oninput = ()=>{ state.arrows[i].label = lblI.value; render(); };
+    delB.onclick = ()=>{ state.arrows.splice(i,1); render(); };
+    arP.appendChild(d);
+  });
+  const aab = document.createElement('button');
+  aab.className = 'add-btn'; aab.textContent = '+ 新增箭頭';
+  aab.onclick = ()=>{
+    if (state.steps.length < 2) { alert('至少要有 2 個步驟'); return; }
+    state.arrows.push({from:0,to:1,label:''});
+    render();
+  };
+  arP.appendChild(aab);
+}
+
+function fixStepLanes(removedIdx){
+  state.steps.forEach(s=>{
+    if (s.lane === removedIdx) s.lane = 0;
+    else if (s.lane > removedIdx) s.lane--;
+  });
+}
+function fixArrows(removedIdx){
+  state.arrows = state.arrows.filter(a => a.from !== removedIdx && a.to !== removedIdx);
+  state.arrows.forEach(a=>{
+    if (a.from > removedIdx) a.from--;
+    if (a.to > removedIdx) a.to--;
+  });
+}
+
+function ry(n){ return ROW_Y0 + (n-1)*PITCH; }
+
+function buildSVG(){
+  const W = 60 + LANE_W * Math.max(1,state.lanes.length);
+  const totalRows = state.phases.reduce((a,p)=>a+p.rows,0) || 1;
+  const H = ROW_Y0 + totalRows*PITCH + 40;
+  const laneCx = state.lanes.map((_,i)=>60 + LANE_W*i + LANE_W/2);
+
+  let acc = 0;
+  const phaseBounds = state.phases.map((p,i)=>{
+    const startRow = acc+1;
+    const endRow = acc+p.rows;
+    const y1 = i===0 ? 90 : ROW_Y0 + (startRow-1)*PITCH - PITCH/2;
+    const y2 = i===state.phases.length-1 ? H-20 : ROW_Y0 + endRow*PITCH - PITCH/2;
+    acc += p.rows;
+    return {name:p.name, y1, y2};
+  });
+
+  let svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`;
+  svg += `<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#1a1a1a"/></marker>`;
+  svg += `<style><![CDATA[
+    text{font-family:"PingFang TC","Microsoft JhengHei","Heiti TC",sans-serif;}
+    .title{font-size:22px;font-weight:700;fill:#fff;text-anchor:middle;}
+    .lht{font-size:16px;font-weight:700;fill:#fff;text-anchor:middle;}
+    .ph{font-size:17px;font-weight:700;fill:#fff;text-anchor:middle;letter-spacing:3px;}
+    .bt{font-size:13px;text-anchor:middle;fill:#1a1a1a;font-weight:600;}
+    .lbl{font-size:13px;fill:#b71c1c;font-weight:700;text-anchor:middle;}
+    .arr{fill:none;stroke:#263238;stroke-width:2;marker-end:url(#arr);stroke-linecap:round;stroke-linejoin:round;}
+  ]]></style></defs>`;
+
+  svg += `<rect width="${W}" height="${H}" fill="#f5f5f5"/>`;
+  svg += `<rect x="0" y="0" width="${W}" height="40" fill="#1a237e"/>`;
+  svg += `<text x="${W/2}" y="27" class="title">${esc(state.title)}</text>`;
+  svg += `<rect x="0" y="40" width="60" height="50" fill="#263238"/>`;
+  state.lanes.forEach((l,i)=>{
+    svg += `<rect x="${60+LANE_W*i}" y="40" width="${LANE_W}" height="50" fill="#37474f" stroke="#263238"/>`;
+    svg += `<text x="${laneCx[i]}" y="72" class="lht">${esc(l.name)}</text>`;
+  });
+  phaseBounds.forEach((p,i)=>{
+    const bg = i%2===0 ? '#eceff1' : '#cfd8dc';
+    svg += `<rect x="60" y="${p.y1}" width="${W-60}" height="${p.y2-p.y1}" fill="${bg}" opacity="0.45"/>`;
+    svg += `<rect x="0" y="${p.y1}" width="60" height="${p.y2-p.y1}" fill="#455a64"/>`;
+    const cy = (p.y1+p.y2)/2;
+    svg += `<text x="30" y="${cy+8}" class="ph" transform="rotate(-90 30 ${cy})">${esc(p.name)}</text>`;
+  });
+  for (let i=1;i<state.lanes.length;i++){
+    svg += `<line x1="${60+LANE_W*i}" y1="90" x2="${60+LANE_W*i}" y2="${H-20}" stroke="#78909c" stroke-width="1.2"/>`;
+  }
+  svg += `<line x1="60" y1="90" x2="60" y2="${H-20}" stroke="#78909c" stroke-width="1.5"/>`;
+  svg += `<line x1="${W}" y1="90" x2="${W}" y2="${H-20}" stroke="#78909c" stroke-width="1.2"/>`;
+  phaseBounds.forEach(p=>{
+    svg += `<line x1="0" y1="${p.y1}" x2="${W}" y2="${p.y1}" stroke="#455a64" stroke-width="1.5"/>`;
+  });
+  svg += `<line x1="0" y1="${H-20}" x2="${W}" y2="${H-20}" stroke="#455a64" stroke-width="1.5"/>`;
+
+  // Arrows (draw before boxes so boxes cover arrow ends)
+  state.arrows.forEach(a=>{
+    const f = state.steps[a.from], t = state.steps[a.to];
+    if (!f || !t) return;
+    const cx1 = laneCx[f.lane], cx2 = laneCx[t.lane];
+    const y1 = ry(f.row), y2 = ry(t.row);
+    if (cx1===undefined||cx2===undefined) return;
+    const fH = f.type==='diamond' ? 28 : BH/2;
+    const tH = t.type==='diamond' ? 28 : BH/2;
+    let path;
+    if (cx1===cx2 && y2>y1){
+      path = `M${cx1},${y1+fH} L${cx2},${y2-tH}`;
+    } else if (y1===y2 && cx1!==cx2){
+      const sx = cx1 + (cx2>cx1 ? BW/2 : -BW/2);
+      const ex = cx2 + (cx2>cx1 ? -BW/2 : BW/2);
+      path = `M${sx},${y1} L${ex},${y2}`;
+    } else if (y2>y1){
+      const sy = y1+fH, ey = y2-tH, my = (sy+ey)/2;
+      path = `M${cx1},${sy} L${cx1},${my} L${cx2},${my} L${cx2},${ey}`;
+    } else {
+      // Loop back (y2 < y1 or same): route around right side
+      const sx = cx1 + BW/2;
+      const midX = Math.max(cx1,cx2) + BW/2 + 30;
+      const ex = cx2 + BW/2;
+      path = `M${sx},${y1} L${midX},${y1} L${midX},${y2} L${ex},${y2}`;
+    }
+    svg += `<path d="${path}" class="arr"/>`;
+    if (a.label){
+      const lx = (cx1+cx2)/2;
+      const ly = (y1+y2)/2;
+      svg += `<rect x="${lx-14}" y="${ly-11}" width="28" height="18" rx="3" fill="#f5f5f5"/>`;
+      svg += `<text x="${lx}" y="${ly+4}" class="lbl">${esc(a.label)}</text>`;
+    }
+  });
+
+  // Steps
+  state.steps.forEach(s=>{
+    const cx = laneCx[s.lane];
+    if (cx===undefined) return;
+    const cy = ry(s.row);
+    const lane = state.lanes[s.lane];
+    if (s.type==='diamond'){
+      const w=180,h=56;
+      const pts = `${cx},${cy-h/2} ${cx+w/2},${cy} ${cx},${cy+h/2} ${cx-w/2},${cy}`;
+      svg += `<polygon points="${pts}" fill="#fff9c4" stroke="#f57f17" stroke-width="2.2"/>`;
+      svg += `<text x="${cx}" y="${cy+5}" class="bt">${esc(s.text)}</text>`;
+    } else if (s.type==='term'){
+      svg += `<rect x="${cx-BW/2}" y="${cy-BH/2}" width="${BW}" height="${BH}" rx="24" fill="#aed581" stroke="#33691e" stroke-width="2.5"/>`;
+      svg += `<text x="${cx}" y="${cy+5}" class="bt" style="font-size:15px;">${esc(s.text)}</text>`;
+    } else {
+      svg += `<rect x="${cx-BW/2}" y="${cy-BH/2}" width="${BW}" height="${BH}" rx="8" fill="${lane.fill}" stroke="${lane.stroke}" stroke-width="2"/>`;
+      if (s.text2){
+        svg += `<text x="${cx}" y="${cy-3}" class="bt">${esc(s.text)}</text>`;
+        svg += `<text x="${cx}" y="${cy+14}" class="bt">${esc(s.text2)}</text>`;
+      } else {
+        svg += `<text x="${cx}" y="${cy+5}" class="bt">${esc(s.text)}</text>`;
+      }
+    }
+  });
+
+  svg += '</svg>';
+  return svg;
+}
+
+function exportHTML(){
+  const stateJSON = JSON.stringify(state).replace(/<\/script/g, '<\\/script').replace(/</g, '\\u003c');
+  const html = document.documentElement.outerHTML;
+  const injected = html.replace(
+    '<script>',
+    `<script>\nwindow.EMBEDDED_STATE = JSON.parse("${stateJSON.replace(/\\/g,'\\\\').replace(/"/g,'\\"')}");\n`
+  );
+  const blob = new Blob(['<!DOCTYPE html>\n' + injected], {type:'text/html;charset=utf-8'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = (state.title||'泳道圖') + '.html';
+  a.click();
+  URL.revokeObjectURL(url);
+  alert('已匯出含資料的 HTML。\n把這個檔案傳給對方，他打開就能看到你的流程圖。');
+}
+
+function exportSVG(){
+  const svg = buildSVG();
+  const blob = new Blob([svg], {type:'image/svg+xml;charset=utf-8'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = (state.title||'泳道圖') + '.svg';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function exportPNG(){
+  const svgStr = buildSVG();
+  const svg = new Blob([svgStr], {type:'image/svg+xml;charset=utf-8'});
+  const url = URL.createObjectURL(svg);
+  const img = new Image();
+  img.onload = ()=>{
+    const canvas = document.createElement('canvas');
+    const scale = 2;
+    canvas.width = img.width * scale;
+    canvas.height = img.height * scale;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.scale(scale,scale);
+    ctx.drawImage(img,0,0);
+    URL.revokeObjectURL(url);
+    canvas.toBlob(b=>{
+      const u = URL.createObjectURL(b);
+      const a = document.createElement('a');
+      a.href = u; a.download = (state.title||'泳道圖')+'.png';
+      a.click();
+      URL.revokeObjectURL(u);
+    });
+  };
+  img.src = url;
+}
+
+function saveJSON(){
+  const blob = new Blob([JSON.stringify(state,null,2)], {type:'application/json'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = (state.title||'泳道圖')+'.json';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+function loadJSON(){
+  const inp = document.createElement('input');
+  inp.type='file'; inp.accept='.json';
+  inp.onchange = e=>{
+    const f = e.target.files[0]; if(!f)return;
+    const r = new FileReader();
+    r.onload = ev=>{
+      try {
+        const obj = JSON.parse(ev.target.result);
+        Object.assign(state, obj);
+        render();
+      } catch(err){ alert('JSON 錯誤: '+err.message); }
+    };
+    r.readAsText(f);
+  };
+  inp.click();
+}
+function clearAll(){
+  if (!confirm('確定清除所有資料？')) return;
+  state.title = '新流程圖';
+  state.lanes = [{name:'泳道1',fill:'#e3f2fd',stroke:'#1565c0'}];
+  state.phases = [{name:'階段一',rows:3}];
+  state.steps = [];
+  state.arrows = [];
+  render();
+}
+
+function loadExample(){
+  state.title = '新進報到作業流程圖';
+  state.lanes = [
+    {name:'新進同仁',fill:'#e3f2fd',stroke:'#1565c0'},
+    {name:'人資經辦',fill:'#fff8e1',stroke:'#ef6c00'},
+    {name:'人資主管',fill:'#e8f5e9',stroke:'#2e7d32'},
+    {name:'各處 MIS',fill:'#fce4ec',stroke:'#ad1457'},
+    {name:'單位主管',fill:'#fff3e0',stroke:'#e65100'},
+  ];
+  state.phases = [
+    {name:'報 到 前',rows:4},
+    {name:'報 到 當 天',rows:7},
+    {name:'報 到 後',rows:12},
+  ];
+  state.steps = [
+    {row:1,lane:1,type:'box',text:'文件準備',text2:''},
+    {row:2,lane:1,type:'box',text:'擬定新人通知信',text2:''},
+    {row:3,lane:1,type:'box',text:'新人差勤資料建檔',text2:''},
+    {row:4,lane:1,type:'box',text:'新人文件確認',text2:''},
+    {row:5,lane:0,type:'box',text:'確定報到',text2:''},
+    {row:6,lane:0,type:'diamond',text:'是否報到?',text2:''},
+    {row:6,lane:1,type:'box',text:'通知單位主管未報到',text2:''},
+    {row:7,lane:1,type:'box',text:'系統與設備確認',text2:''},
+    {row:7,lane:3,type:'box',text:'1. 確認 E-MAIL 帳號',text2:''},
+    {row:8,lane:1,type:'box',text:'文件收取與確認',text2:''},
+    {row:8,lane:3,type:'box',text:'2. 系統帳號/IP設定',text2:''},
+    {row:9,lane:1,type:'box',text:'4. 差勤系統設定',text2:''},
+    {row:9,lane:3,type:'box',text:'3. 門禁卡/事務機',text2:''},
+    {row:10,lane:1,type:'box',text:'5. 新進員工教育訓練',text2:''},
+    {row:11,lane:1,type:'box',text:'6. 員工報到行政作業',text2:''},
+    {row:11,lane:3,type:'box',text:'7. 連網/環境檢查',text2:''},
+    {row:12,lane:1,type:'box',text:'系統建檔(文中系統)',text2:''},
+    {row:13,lane:1,type:'box',text:'差勤系統建檔',text2:''},
+    {row:14,lane:1,type:'box',text:'新進報到控管表維護',text2:'(文件繳交狀況)'},
+    {row:15,lane:1,type:'box',text:'信件發送',text2:''},
+    {row:15,lane:0,type:'box',text:'收到三封信件',text2:''},
+    {row:16,lane:2,type:'box',text:'8. 員工應繳文件總表確認',text2:''},
+    {row:17,lane:1,type:'box',text:'勞健保加保作業',text2:''},
+    {row:18,lane:1,type:'box',text:'文件歸檔作業',text2:''},
+    {row:19,lane:1,type:'box',text:'同仁試用考核單',text2:''},
+    {row:19,lane:4,type:'box',text:'收到同仁試用考核單',text2:''},
+    {row:20,lane:1,type:'diamond',text:'是否完成繳交文件?',text2:''},
+    {row:21,lane:0,type:'box',text:'收到追繳文件通知',text2:''},
+    {row:22,lane:0,type:'box',text:'補齊文件',text2:''},
+    {row:23,lane:1,type:'term',text:'完成報到作業',text2:''},
+  ];
+  state.arrows = [
+    {from:0,to:1,label:''},{from:1,to:2,label:''},{from:2,to:3,label:''},
+    {from:3,to:4,label:''},{from:4,to:5,label:''},
+    {from:5,to:6,label:'否'},{from:5,to:7,label:'是'},
+    {from:7,to:8,label:''},{from:7,to:9,label:''},
+    {from:8,to:10,label:''},{from:9,to:10,label:''},
+    {from:10,to:11,label:''},{from:11,to:13,label:''},{from:13,to:14,label:''},
+    {from:14,to:15,label:''},{from:15,to:16,label:''},{from:15,to:20,label:''},
+    {from:16,to:17,label:''},{from:17,to:18,label:''},{from:18,to:19,label:''},
+    {from:19,to:21,label:''},{from:19,to:22,label:''},
+    {from:22,to:23,label:''},{from:23,to:24,label:''},{from:24,to:25,label:''},
+    {from:25,to:26,label:''},
+    {from:26,to:27,label:'否'},{from:26,to:29,label:'是'},
+    {from:27,to:28,label:''},{from:28,to:26,label:'重繳'},
+  ];
+  render();
+}
+
+// Init: 優先用嵌入的資料，其次 localStorage，最後載範例
+if (window.EMBEDDED_STATE) {
+  Object.assign(state, window.EMBEDDED_STATE);
+  render();
+} else {
+  try {
+    const saved = localStorage.getItem('swimlane-state');
+    if (saved) Object.assign(state, JSON.parse(saved));
+  } catch(e){}
+  if (state.steps.length === 0) loadExample();
+  else render();
+}
+</script>
+</body>
+</html>
